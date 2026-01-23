@@ -4,12 +4,16 @@ const fs = require('fs');
 const path = require('path');
 const bodyParser = require('body-parser');
 const crypto = require('crypto');
+const apiController = require("./api.controller");
 
 const app = express();
 const PORT = 80;
 const CLIENT_DIR = path.join(__dirname, 'client');
 
+app.use("/api", apiController);
+
 app.use(bodyParser.text({ type: '*/*' }));
+
 app.use(express.static(CLIENT_DIR));
 
 // Utility: generate a short random filename
@@ -69,3 +73,7 @@ https.createServer(options, app).listen(443, () => {
   console.log('Server running on https://codless.xyz');
 });
 
+
+// https.createServer( app).listen(80, () => {
+//   console.log('Server running on https://codless.xyz');
+// });
