@@ -8,11 +8,7 @@ const ROOT = process.cwd();
 const UP = path.join(ROOT, "uploads");
 fs.mkdirSync(UP, { recursive: true });
 
-/* ---------------- helpers ---------------- */
-
-const safeName = (s) =>
-  String(s || "file").replace(/[^\w.\-() ]+/g, "_").slice(0, 140);
-
+const safeName = (s) => String(s || "file").replace(/[^\w.\-() ]+/g, "_").slice(0, 140);
 const baseOnly = (s) => path.basename(String(s || ""));
 
 function sniffMime(name) {
@@ -40,19 +36,18 @@ function readReq(req, limit = 200 * 1024 * 1024) {
       size += c.length;
       if (size > limit) {
         reject(new Error("Payload too large"));
-        req.destroy();
+        try { req.destroy(); } catch {}
+        return;
       }
       chunks.push(c);
     });
 
-    req.on("end", () => 
-      resolve(Buffer.concat(chunks))
-  );
+    req.on("end", () => resolve(Buffer.concat(chunks)));
     req.on("error", reject);
+    req.on("aborted", () => reject(new Error("Request aborted")));
   });
 }
 
-/* ---- very small multipart parser ---- */
 function parseMultipart(buffer, contentType) {
   const m = /boundary=(?:"([^"]+)"|([^;]+))/i.exec(contentType || "");
   const boundary = m && (m[1] || m[2]);
@@ -68,7 +63,6 @@ function parseMultipart(buffer, contentType) {
 
     let part = buffer.slice(start + b.length, next);
     if (part.slice(0, 2).toString() === "\r\n") part = part.slice(2);
-
     if (part.slice(0, 2).toString() === "--") break;
 
     const sep = part.indexOf(Buffer.from("\r\n\r\n"));
@@ -76,13 +70,11 @@ function parseMultipart(buffer, contentType) {
 
     const headers = part.slice(0, sep).toString();
     let body = part.slice(sep + 4);
-
     if (body.slice(-2).toString() === "\r\n") body = body.slice(0, -2);
 
-    const name = /name="([^"]+)"/i.exec(headers)?.[1];
+    const field = /name="([^"]+)"/i.exec(headers)?.[1];
     const filename = /filename="([^"]+)"/i.exec(headers)?.[1];
-
-    if (name === "files" && filename) {
+    if (field === "files" && filename) {
       const ct = /content-type:\s*([^\r\n]+)/i.exec(headers)?.[1];
       files.push({ filename, type: ct, data: body });
     }
@@ -93,68 +85,56 @@ function parseMultipart(buffer, contentType) {
   return files;
 }
 
-/* =================================================
-   SINGLE API
-   ================================================= */
-
 router.all("/", async (req, res) => {
   try {
+    // DELETE /api?file=NAME
+    if (req.method === "DELETE") {
+      const file = req.query.file;
+      if (!file) return res.status(400).json({ ok:false, error:"missing file" });
 
-    /* ---------- UPLOAD ---------- */
+      const filePath = path.join(UP, baseOnly(file));
+      if (!fs.existsSync(filePath)) return res.status(404).json({ ok:false, error:"not found" });
+
+      fs.unlinkSync(filePath);
+      return res.json({ ok:true });
+    }
+
+    // POST /api (upload)
     if (req.method === "POST") {
       const ct = req.headers["content-type"] || "";
-      if (!ct.includes("multipart/form-data"))
+      if (!ct.includes("multipart/form-data")) {
         return res.status(400).json({ ok:false, error:"multipart required" });
+      }
 
       const buf = await readReq(req);
       const parts = parseMultipart(buf, ct);
 
       const uploaded = [];
-
       for (const f of parts) {
         const name = Date.now() + "_" + safeName(f.filename);
-        const filePath = path.join(UP, name);
-        fs.writeFileSync(filePath, f.data);
-
-        uploaded.push({
-          name,
-          mime: f.type || sniffMime(name),
-          size: f.data.length
-        });
+        fs.writeFileSync(path.join(UP, name), f.data);
+        uploaded.push({ name, mime: f.type || sniffMime(name), size: f.data.length });
       }
-
       return res.json({ ok:true, uploaded });
     }
 
-    /* ---------- FILE ---------- */
+    // GET /api?file=NAME (&download=1)
     const file = req.query.file;
     if (file) {
       const filePath = path.join(UP, baseOnly(file));
-      if (!fs.existsSync(filePath))
-        return res.status(404).send("Not found");
-
-      if (req.query.download === "1")
-        return res.download(filePath);
-
+      if (!fs.existsSync(filePath)) return res.status(404).send("Not found");
+      if (req.query.download === "1") return res.download(filePath);
       return res.sendFile(filePath);
     }
 
-    /* ---------- LIST ---------- */
-    const items = fs.readdirSync(UP)
-      .map(name => {
-        const p = path.join(UP, name);
-        const st = fs.statSync(p);
-        return {
-          name,
-          mime: sniffMime(name),
-          size: st.size,
-          mtime: st.mtimeMs
-        };
-      })
-      .sort((a,b)=>b.mtime-a.mtime);
+    // GET /api (list)
+    const items = fs.readdirSync(UP).map((name) => {
+      const p = path.join(UP, name);
+      const st = fs.statSync(p);
+      return { name, mime: sniffMime(name), size: st.size, mtime: st.mtimeMs };
+    }).sort((a,b) => b.mtime - a.mtime);
 
     res.json(items);
-
   } catch (e) {
     res.status(500).json({ ok:false, error:String(e.message || e) });
   }
